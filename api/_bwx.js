@@ -51,13 +51,21 @@ function sameText(a, b) {
   return d === 0;
 }
 
+/*
+ * nonce = <12 random bytes, 16 chars>-<expiry ms, base36>-<MAC, 22 chars>. Only letters, digits, "-" and "_", the
+ * characters a wallet takes in a sign-in nonce. A dot stood between the parts before 31 Dec 2026; those are still
+ * read, so a sign-in under way when this goes out finishes. The random part and the MAC can hold "-" too, so the
+ * parts are cut by length, never by splitting on it.
+ */
+const NONCE_RE = /^([A-Za-z0-9_-]{16})([-.])([a-z0-9]{1,12})\2([A-Za-z0-9_-]{22})$/;
+
 /** Step 1: { nonce, message, protocolID, keyID, expiresAt } for the wallet to sign. */
 export async function makeChallenge(identityKey, key) {
   const origin = siteOrigin();
   const ik = identityKey.toLowerCase();
   const rand = b64u(crypto.getRandomValues(new Uint8Array(12)));
   const exp = Date.now() + LIFETIME_MS;
-  const nonce = `${rand}.${exp.toString(36)}.${await mac(key, `${rand}|${exp}|${ik}|${origin}`)}`;
+  const nonce = `${rand}-${exp.toString(36)}-${await mac(key, `${rand}|${exp}|${ik}|${origin}`)}`;
   return { nonce, message: loginMessage(origin, nonce, exp), protocolID: LOGIN_PROTOCOL, keyID: nonce, expiresAt: exp };
 }
 
@@ -67,9 +75,9 @@ function statelessStore(identityKey, key) {
   return {
     put() {},
     async take(nonce) {
-      const parts = String(nonce).split('.');
-      if (parts.length !== 3 || !isIdentityKey(identityKey)) return null;
-      const [rand, exp36, tag] = parts;
+      const parts = NONCE_RE.exec(String(nonce));
+      if (!parts || !isIdentityKey(identityKey)) return null;
+      const [, rand, , exp36, tag] = parts;
       const exp = parseInt(exp36, 36);
       if (!Number.isFinite(exp)) return null;
       const ik = identityKey.toLowerCase();
@@ -111,7 +119,6 @@ export const clearOldCookie = () => serializeCookie('', { name: OLD_COOKIE, maxA
  * without it the same verify body could be replayed for its 2 minutes to mint more sessions. /verify needs the
  * cookie (a MAC of the nonce, so it can't be made from the body) and clears it on every attempt.
  */
-const NONCE_RE = /^[A-Za-z0-9_-]{8,40}\.[a-z0-9]{1,12}\.[A-Za-z0-9_-]{22}$/;
 const ticketName = (nonce) => (typeof nonce === 'string' && NONCE_RE.test(nonce) ? `__Host-bwx_t_${nonce}` : null);
 export async function ticketCookie(nonce, key) {
   return serializeCookie(await mac(key, `ticket|${nonce}`), { name: ticketName(nonce), maxAge: 600, secure: siteOrigin().startsWith('https:') });
